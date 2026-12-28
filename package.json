@@ -45,7 +45,8 @@
     "bench:flow": "node bench/run.mjs --stages flow"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*"
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-ai": "*"
   },
   "pi": {
     "extensions": [

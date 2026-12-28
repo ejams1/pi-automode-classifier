@@ -113,6 +113,21 @@ export default function (pi: ExtensionAPI, overrides: Partial<ReturnType<typeof 
     subject,
   });
   guard.notice = configError;
+  // OMP's legacy ModelRegistry exposes model lookup but not streamSimple. pi-ai is a Pi/OMP host
+  // module and is not present in standalone consumers, so a static import cannot work here. Load
+  // it only when the fallback is called; native Pi registries never pay that import.
+  const chatRegistry = (ctx: ExtensionContext): ChatRegistry | undefined => {
+    const registry = ctx.modelRegistry as unknown as ChatRegistry | undefined;
+    if (registry && typeof registry.streamSimple !== "function") {
+      registry.streamSimple = (model, context, options) => ({
+        result: async () => {
+          const { streamSimple } = await import("@earendil-works/pi-ai/compat");
+          return (streamSimple as unknown as ChatRegistry["streamSimple"])(model, context, options).result();
+        },
+      });
+    }
+    return registry;
+  };
 
   // Everything of a call the pipeline needs that comes from Pi: the prompt, the transcript, and
   // the two model transports. Pi runs the calls of one message in parallel, so this is built per
@@ -120,9 +135,10 @@ export default function (pi: ExtensionAPI, overrides: Partial<ReturnType<typeof 
   const session = (ctx: ExtensionContext): GuardSession => {
     const branch = (ctx.sessionManager?.getBranch?.() ?? []) as { message?: Record<string, unknown> }[];
     const registry = ctx.modelRegistry as unknown;
+    const chat = chatRegistry(ctx);
     return {
       hasUI: ctx.hasUI,
-      chat: registry as ChatRegistry | undefined,
+      chat,
       registry: registry as GuardSession["registry"],
       sessionModel: ctx.model as unknown as Record<string, unknown> | undefined,
       transcript: (pending, decided) => transcriptItems(branch, config.llm, pending, decided),
@@ -161,7 +177,7 @@ export default function (pi: ExtensionAPI, overrides: Partial<ReturnType<typeof 
     // With the chat decider the fixed rule prompt is some 25k tokens, and a cold prefill costs
     // the first real call tens of seconds. One throwaway call fills the prefix cache instead.
     if (guard.status().enabled && config.decider.includes("llm") && config.llm.warmCache) {
-      void decideWithLlm(config, warmTranscript("bash"), undefined, ctx.modelRegistry as unknown as ChatRegistry, ctx.model as unknown as Record<string, unknown>).catch(() => undefined);
+      void decideWithLlm(config, warmTranscript("bash"), undefined, chatRegistry(ctx), ctx.model as unknown as Record<string, unknown>).catch(() => undefined);
     }
   });
   pi.on("session_shutdown", async () => stopClassifierProcess());

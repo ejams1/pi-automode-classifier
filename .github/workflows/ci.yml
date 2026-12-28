@@ -21,8 +21,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
-      # No install: the package has no dependencies, and the only Pi import is
-      # `import type`, which Node strips before running.
+      # No install: tests use type-only Pi imports and do not invoke the lazy
+      # OMP compatibility fallback, which loads pi-ai only in a Pi/OMP host.
       - run: node --version
       - run: python3 --version
       # test.mjs checks the rules and the Pi handler, test-hermes.mjs the Hermes
