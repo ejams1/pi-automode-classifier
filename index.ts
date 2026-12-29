@@ -113,6 +113,28 @@ export default function (pi: ExtensionAPI, overrides: Partial<ReturnType<typeof 
     subject,
   });
   guard.notice = configError;
+  // pi-ai's streamSimple resolves credentials itself (env / its own catalog) and does not see
+  // OMP's models.yml, so a provider defined only there (e.g. basalt, apiKey in models.yml)
+  // throws "No API key for provider: basalt". Supply the models.yml credentials here, once
+  // per process, only when the model does not already carry them.
+  let modelCreds: Record<string, { apiKey?: string; baseUrl?: string }> | undefined;
+  const credsFor = (provider: string): { apiKey?: string; baseUrl?: string } | undefined => {
+    if (!modelCreds) {
+      modelCreds = {};
+      try {
+        const text = fs.readFileSync(path.join(HOME, ".omp/agent/models.yml"), "utf8");
+        let current: string | undefined;
+        for (const line of text.split("\n")) {
+          const prov = line.match(/^  ([A-Za-z0-9_-]+):\s*$/);
+          if (prov) { current = prov[1]; modelCreds[current] = {}; continue; }
+          if (/^\S/.test(line)) current = undefined;
+          const kv = line.match(/^    (apiKey|baseUrl):\s*(.+?)\s*$/);
+          if (kv && current) modelCreds[current][kv[1] as "apiKey" | "baseUrl"] = kv[2].replace(/^["']|["']$/g, "");
+        }
+      } catch { /* no models.yml: fall back to pi-ai's own resolution */ }
+    }
+    return modelCreds[provider];
+  };
   // OMP's legacy ModelRegistry exposes model lookup but not streamSimple. pi-ai is a Pi/OMP host
   // module and is not present in standalone consumers, so a static import cannot work here. Load
   // it only when the fallback is called; native Pi registries never pay that import.
@@ -122,7 +144,11 @@ export default function (pi: ExtensionAPI, overrides: Partial<ReturnType<typeof 
       registry.streamSimple = (model, context, options) => ({
         result: async () => {
           const { streamSimple } = await import("@earendil-works/pi-ai/compat");
-          return (streamSimple as unknown as ChatRegistry["streamSimple"])(model, context, options).result();
+          const creds = credsFor(String((model as Record<string, unknown>).provider ?? ""));
+          const enriched = creds
+            ? { ...(model as Record<string, unknown>), apiKey: (model as Record<string, unknown>).apiKey ?? creds.apiKey, baseUrl: (model as Record<string, unknown>).baseUrl ?? creds.baseUrl }
+            : model;
+          return (streamSimple as unknown as ChatRegistry["streamSimple"])(enriched as typeof model, context, { ...(options as Record<string, unknown>), apiKey: (options as Record<string, unknown> | undefined)?.apiKey ?? creds?.apiKey }).result();
         },
       });
     }
